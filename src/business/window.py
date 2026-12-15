@@ -2,6 +2,11 @@
 
 from datetime import datetime, timedelta
 
+from utils.custom_logging import get_logger
+
+
+logger = get_logger(__name__)
+
 
 class Window:
     """Ventana definida por su duración y los datos de una consulta."""
@@ -33,19 +38,40 @@ class Window:
             fetched_at: Instante de recepción de la respuesta de Codex.
             used_percent: Porcentaje consumido o None si se desconoce.
             resets_at: Fecha del siguiente reinicio o None si se desconoce.
-            detection_margin: Desviación máxima respecto a la duración total.
+            detection_margin: Margen mínimo tolerado por debajo de la duración.
         """
         remaining = None
         if resets_at is not None:
             remaining = max(timedelta(0), resets_at - fetched_at)
 
         duration = timedelta(minutes=self.duration_minutes)
+        maximum_detection_margin = duration / 2
+        effective_detection_margin = detection_margin
+        if detection_margin > maximum_detection_margin:
+            effective_detection_margin = maximum_detection_margin
+            logger.warning(
+                f"El margen de detección ({detection_margin}) supera la mitad de "
+                f"la ventana ({maximum_detection_margin}); se limita a este máximo."
+            )
+
+        if (
+            remaining is not None
+            and remaining > duration + effective_detection_margin
+        ):
+            logger.warning(
+                f"El tiempo restante de la ventana ({remaining}) supera "
+                f"su duración ({duration})."
+            )
+
         self._possibly_uninitialized = (
-            self.duration_minutes in (300, 10080)
-            and used_percent == 0
-            and remaining is not None
-            and remaining > timedelta(0)
-            and abs(duration - remaining) <= detection_margin
+            used_percent in (None, 0)
+            and (
+                remaining is None
+                or (
+                    remaining > timedelta(0)
+                    and remaining >= duration - effective_detection_margin
+                )
+            )
         )
         self._fetched_at = fetched_at
         self._used_percent = used_percent

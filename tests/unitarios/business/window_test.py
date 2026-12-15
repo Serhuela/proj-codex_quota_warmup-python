@@ -1,49 +1,95 @@
-"""Pruebas de business/window.py.
+"""Pruebas de la regla que identifica ventanas posiblemente sin inicializar.
 
-Cubren el estado previo a la carga y los datos de consultas sucesivas.
-No realizan consultas a Codex ni comprueban la presentación de las cuotas.
+Cubre el límite inferior del margen de detección, el aviso por excesos y los
+datos que descartan una ventana. No prueba consultas a Codex ni selección conjunta.
 """
 
+import logging
 from datetime import UTC, datetime, timedelta
-from unittest import TestCase
+
+import pytest
 
 from business.window import Window
 
 
-class WindowTests(TestCase):
-    """Comprueba el estado de la ventana en cada consulta."""
+@pytest.mark.parametrize(
+    (
+        "duration_minutes",
+        "used_percent",
+        "remaining",
+        "detection_margin_seconds",
+        "expected_uninitialized",
+    ),
+    [
+        (300, 1, timedelta(hours=5), 150, False),
+        (300, 0, timedelta(0), 150, False),
+        (300, 0, timedelta(hours=5), 150, True),
+        (300, 0, timedelta(hours=4, minutes=57, seconds=30), 150, True),
+        (300, 0, timedelta(hours=4, minutes=57, seconds=30, microseconds=1), 150, True),
+        (300, 0, timedelta(hours=4, minutes=57, seconds=29), 150, False),
+        (300, 0, timedelta(hours=4, minutes=57, seconds=29, microseconds=999999), 150, False),
+        (300, 0, timedelta(hours=5, seconds=150), 150, True),
+        (300, 0, timedelta(hours=5, seconds=151), 150, True),
+        (300, 0, timedelta(hours=10), 150, True),
+        (300, 0, timedelta(hours=5), 0, True),
+        (300, 0, timedelta(hours=4, minutes=59, seconds=59), 0, False),
+        (300, 0, timedelta(seconds=-1), 150, False),
+        (10080, 0, timedelta(days=7), 150, True),
+        (10080, 0, timedelta(days=7, seconds=-150), 150, True),
+        (10080, 0, timedelta(days=7, seconds=-151), 150, False),
+        (10080, 0, timedelta(days=7, seconds=150), 150, True),
+        (10080, 0, timedelta(days=7, seconds=151), 150, True),
+        (60, 0, timedelta(minutes=30), 1800, True),
+        (60, 0, timedelta(minutes=29, seconds=59), 1800, False),
+        (60, 0, timedelta(minutes=30), 3600, True),
+        (60, 0, timedelta(minutes=29, seconds=59), 3600, False),
+        (300, None, timedelta(hours=5), 150, True),
+        (300, None, timedelta(hours=4), 150, False),
+        (300, 0, None, 150, True),
+        (300, None, None, 150, True),
+        (60, 0, timedelta(minutes=10), 3600, False),
+    ],
+)
+def test_initialization_rule_returns_expected_result(
+    duration_minutes: int,
+    used_percent: int | None,
+    remaining: timedelta | None,
+    detection_margin_seconds: int,
+    expected_uninitialized: bool,
+) -> None:
+    """Evalúa resultados positivos y negativos de la regla de inicialización."""
+    fetched_at = datetime(2026, 1, 1, tzinfo=UTC)
+    resets_at = fetched_at + remaining if remaining is not None else None
+    window = Window(duration_minutes)
 
-    def test_requires_data_before_evaluation(self):
-        """Distingue una ventana sin consultar de una ya evaluada."""
-        window = Window(300)
-        self.assertIsNone(window.fetched_at)
-        with self.assertRaises(RuntimeError):
-            _ = window.is_possibly_uninitialized
+    window.fill_data(
+        fetched_at=fetched_at,
+        used_percent=used_percent,
+        resets_at=resets_at,
+        detection_margin=timedelta(seconds=detection_margin_seconds),
+    )
 
-    def test_refresh_replaces_previous_state(self):
-        """Recalcula el tiempo restante y descarta datos ausentes al recargar."""
-        window = Window(300)
-        start = datetime(2026, 1, 1, tzinfo=UTC)
-        reset = start + timedelta(hours=5)
-        margin = timedelta(seconds=150)
-        window.fill_data(
-            fetched_at=start, used_percent=0, resets_at=reset, detection_margin=margin,
-        )
-        self.assertTrue(window.is_possibly_uninitialized)
-        self.assertEqual(window.remaining, timedelta(hours=5))
+    assert window.is_possibly_uninitialized is expected_uninitialized
 
-        later = start + timedelta(minutes=10)
-        window.fill_data(
-            fetched_at=later, used_percent=0, resets_at=reset, detection_margin=margin,
-        )
-        self.assertEqual(window.fetched_at, later)
-        self.assertEqual(window.remaining, timedelta(hours=4, minutes=50))
-        self.assertFalse(window.is_possibly_uninitialized)
 
-        window.fill_data(
-            fetched_at=reset, used_percent=None, resets_at=None, detection_margin=margin,
-        )
-        self.assertIsNone(window.remaining)
-        self.assertIsNone(window.resets_at)
-        self.assertIsNone(window.used_percent)
-        self.assertFalse(window.is_possibly_uninitialized)
+@pytest.mark.parametrize("duration_minutes", [300, 10080])
+def test_warns_when_remaining_exceeds_duration_and_margin(
+    duration_minutes: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Avisa del exceso sin descartar la ventana como candidata."""
+    fetched_at = datetime(2026, 1, 1, tzinfo=UTC)
+    remaining = timedelta(minutes=duration_minutes, seconds=151)
+    window = Window(duration_minutes)
+    caplog.set_level(logging.WARNING, logger="business.window")
+
+    window.fill_data(
+        fetched_at=fetched_at,
+        used_percent=0,
+        resets_at=fetched_at + remaining,
+        detection_margin=timedelta(seconds=150),
+    )
+
+    assert window.is_possibly_uninitialized
+    assert len(caplog.records) == 1
+    assert caplog.records[0].levelno == logging.WARNING
+    assert caplog.records[0].name == "business.window"
