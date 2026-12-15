@@ -31,6 +31,8 @@ Estas reglas se aplican a todo el repositorio. El proyecto es un servicio en Pyt
 
 - Escribe los README en castellano, en presente y de forma concisa. El `README.md` de la raíz presenta el proyecto en GitLab y explica cómo usarlo.
 - El README de una subcarpeta explica qué tipo de contenido se encuentra allí y da criterios para decidir qué ficheros nuevos pertenecen a esa carpeta y cuáles deben ir en otro sitio. Describe el propósito de la carpeta de forma que siga siendo válido aunque cambie su contenido. Usa ejemplos si ayudan a aclarar el criterio, sin convertir el README en un inventario ni en un informe de avance.
+- NO modifiques el README de una subcarpeta salvo si cambia el propósito de la carpeta, cambian los criterios para decidir qué ficheros pertenecen a ella, hay que mantener un enlace o el usuario lo solicita explícitamente.
+- Añadir, eliminar o modificar clases, funciones, parámetros de configuración o funcionalidades no justifica por sí solo actualizar el README de la subcarpeta.
 - Nombra los README de subcarpetas `README_<nombre_de_la_carpeta>.md`, con el nombre exacto de la carpeta que los contiene. Por ejemplo, `tests/README_tests.md`. Enlázalos desde el README superior y deja los detalles en el README correspondiente.
 - Si existen artefactos generados, edita su fuente y regénéralos con la herramienta correspondiente. Si falta la herramienta, informa al usuario.
 

@@ -1,0 +1,14 @@
+default:
+  # Espera entre ciclos, en segundos.
+  poll_interval_seconds: 600
+
+  # Margen de detección en segundos, desde cero hasta un valor inferior al intervalo.
+  detection_margin_seconds: 150
+
+  # Sin nombre de modelo, Codex elige tanto el modelo como el razonamiento.
+  model:
+    name: gpt-6-luna
+    reasoning_effort: low
+
+development: {}
+production: {}

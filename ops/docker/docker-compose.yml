@@ -1,0 +1,23 @@
+name: codex-quota-warmup
+
+services:
+  codex-quota-warmup:
+    container_name: codex-quota-warmup
+    image: serhuela/codex-quota-warmup:latest
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 60s
+    environment:
+      APP_ENV: production
+      LOG_LEVEL: DEBUG
+      CODEX_HOME: /var/lib/codex
+    volumes:
+      - codex-home:/var/lib/codex
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "20"
+
+volumes:
+  codex-home:

@@ -1,0 +1,37 @@
+name: Unit Tests
+
+on:
+  push:
+    branches-ignore:
+      - main
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: bigoci
+    timeout-minutes: 10
+    steps:
+      - name: Obtener el código
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Preparar Python
+        uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+
+      - name: Ejecutar las pruebas unitarias
+        shell: bash
+        env:
+          APP_ENV: development
+        run: |
+          test_env=$(mktemp -d "$RUNNER_TEMP/unit-tests.XXXXXX")
+          trap 'rm -rf -- "$test_env"' EXIT
+          python -m venv "$test_env"
+          "$test_env/bin/python" -m pip install --upgrade pip
+          "$test_env/bin/python" -m pip install . --group dev
+          "$test_env/bin/python" -m pytest tests/unitarios

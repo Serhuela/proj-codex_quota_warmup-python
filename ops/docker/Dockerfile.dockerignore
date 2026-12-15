@@ -1,0 +1,11 @@
+# Envía al contexto de build únicamente los archivos necesarios para la imagen.
+**
+!pyproject.toml
+!README.md
+!src/
+!src/**
+
+# Excluye los artefactos generados durante el desarrollo.
+**/__pycache__/
+**/*.py[cod]
+**/*.egg-info/

@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codex-quota-warmup"
+version = "0.1.0"
+description = "Supervisión de las ventanas de cuota de cinco horas y semanal de Codex."
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = ["PyYAML>=6.0.2,<7"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-xdist[psutil]>=3",
+    "pytest-cov>=5",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = false
+
+[tool.setuptools.package-data]
+config = ["config.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["*_test.py"]
+markers = [
+    "integration: pruebas que realizan solicitudes reales a Codex o acceden a servicios externos",
+]
+pythonpath = ["src"]
+addopts = [
+    "--import-mode=importlib",
+    "-m", "not integration",
+    "-n", "logical",
+    "--dist=worksteal",
+    "--cov=app",
+    "--cov=business",
+    "--cov=services",
+    "--cov=utils",
+    "--cov-branch",
+    "--cov-report=term-missing",
+    "--cov-report=html",
+    "--durations=10",
+    "-ra",
+]
