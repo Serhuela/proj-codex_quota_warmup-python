@@ -15,7 +15,7 @@ logger = get_logger(__name__)
 
 
 class Codex:
-    """Agrupa las operaciones de autenticación y uso de Codex."""
+    """Gestiona la sesión de ChatGPT antes de cada consulta o envío a Codex."""
 
     def __init__(self, *, model: str | None = None, reasoning_effort: str | None = None) -> None:
         """Configura los envíos al modelo sin modificar las consultas de cuota.
@@ -26,22 +26,113 @@ class Codex:
         """
         self._model = model.strip() if model else None
         self._reasoning_effort = reasoning_effort
+        self._validated_model_options: list[str] | None = None
 
-    def is_authenticated(self) -> bool:
-        """Indica si Codex tiene una sesión de ChatGPT disponible.
+    def get_windows(self, detection_margin: timedelta) -> WindowSnapshot:
+        """Consulta la cuota de Codex sin enviar mensajes al modelo.
 
-        Consulta el estado mediante Codex CLI, que lee las credenciales del
-        CODEX_HOME activo. No accede directamente al fichero de credenciales.
+        Si falta una sesión de ChatGPT, espera la autorización por dispositivo.
+
+        Args:
+            detection_margin: Margen de detección que aplica cada ventana.
 
         Returns:
-            True si Codex CLI informa de una sesión de ChatGPT; False si no hay
-            sesión o si la autenticación activa es de otro tipo.
+            Instantánea de ambas ventanas, con None para cada ventana ausente.
 
         Raises:
-            RuntimeError: Si Codex CLI no está disponible o no puede determinar
-                el estado de autenticación.
+            RuntimeError: Si falla la autenticación, la consulta o su interpretación.
         """
-        logger.debug("Consultando la sesión con codex login status.")
+        self._ensure_authenticated()
+        logger.debug(f"Consultando cuotas sin enviar mensajes. Margen de detección: {detection_margin}.")
+        try:
+            result, started, received = asyncio.run(self._query_app_server("account/rateLimits/read"))
+            return self._build_snapshot(result, started, received, detection_margin)
+        except (OSError, ValueError, TypeError, OverflowError) as error:
+            raise RuntimeError(f"No se pudo leer la cuota de Codex ({type(error).__name__}).") from None
+
+    def send_message(self, message: str) -> str:
+        """Envía una solicitud efímera al modelo que puede consumir cuota.
+
+        Si falta una sesión de ChatGPT, espera la autorización por dispositivo.
+
+        Args:
+            message: Texto de la solicitud.
+
+        Returns:
+            Respuesta del modelo.
+
+        Raises:
+            RuntimeError: Si falla la autenticación o el envío.
+        """
+        self._ensure_authenticated()
+        command = [
+            "codex", "exec", "--ephemeral", "--skip-git-repo-check",
+            "--sandbox", "read-only",
+        ]
+        command.extend(self._model_options())
+        command.extend(["--", message])
+
+        logger.debug(f"Ejecutando codex exec en modo efímero de solo lectura. Mensaje de {len(message)} caracteres.")
+        try:
+            result = subprocess.run(
+                command,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            logger.debug("Se agotó el tiempo de espera de codex exec.")
+            raise RuntimeError("El envío a Codex superó los 30 segundos.") from None
+        except OSError:
+            raise RuntimeError("No se pudo ejecutar Codex CLI.") from None
+        logger.debug(f"codex exec terminó con código {result.returncode}.")
+        if result.returncode != 0:
+            raise RuntimeError(f"El envío a Codex terminó con código {result.returncode}.")
+        response = result.stdout.strip()
+        if response == "OK":
+            logger.debug("Respuesta del modelo: OK")
+        else:
+            logger.debug(f"Respuesta del modelo: {len(response)} caracteres. Se omite el texto libre.")
+        return response
+
+    def _ensure_authenticated(self) -> None:
+        """Inicia sesión por dispositivo solo si falta una sesión de ChatGPT.
+
+        El CLI muestra el código de autorización y guarda las credenciales en
+        el CODEX_HOME activo. Se comprueba la sesión antes de continuar.
+
+        Raises:
+            RuntimeError: Si falla el CLI o no se obtiene una sesión de ChatGPT.
+        """
+        if self._is_authenticated():
+            return
+
+        # La nueva sesión puede pertenecer a otra cuenta con un catálogo distinto.
+        self._validated_model_options = None
+        logger.debug("Esperando la autorización de Codex por dispositivo.")
+        try:
+            result = subprocess.run(["codex", "login", "--device-auth"], check=False)
+        except FileNotFoundError:
+            raise RuntimeError("No se encontró Codex CLI en PATH.") from None
+        except OSError:
+            raise RuntimeError("No se pudo iniciar el login de Codex CLI.") from None
+
+        if result.returncode != 0:
+            raise RuntimeError(f"El login de Codex CLI terminó con código {result.returncode}.")
+        if not self._is_authenticated():
+            raise RuntimeError("El login terminó sin una sesión de ChatGPT válida.")
+
+    def _is_authenticated(self) -> bool:
+        """Consulta la sesión del CODEX_HOME activo mediante Codex CLI.
+
+        Returns:
+            True si el CLI indica una sesión de ChatGPT. Una clave de API no basta.
+
+        Raises:
+            RuntimeError: Si no se puede determinar el estado de la sesión.
+        """
         try:
             result = subprocess.run(
                 ["codex", "login", "status"],
@@ -51,7 +142,6 @@ class Codex:
                 timeout=30,
             )
         except subprocess.TimeoutExpired:
-            logger.debug("Se agotó el tiempo de espera al consultar la sesión.")
             raise RuntimeError(
                 "La consulta del estado de autenticación de Codex superó los 30 segundos."
             ) from None
@@ -60,76 +150,12 @@ class Codex:
         except OSError:
             raise RuntimeError("No se pudo ejecutar Codex CLI.") from None
 
-        logger.debug(f"codex login status terminó con código {result.returncode}.")
         output = f"{result.stdout}\n{result.stderr}".casefold()
         if "logged in using chatgpt" in output:
-            logger.debug("Estado de autenticación: sesión de ChatGPT activa.")
             return True
-        if "not logged in" in output:
-            logger.debug("Estado de autenticación: sin sesión.")
+        if "not logged in" in output or "api key configured" in output:
             return False
-        if "api key configured" in output:
-            logger.debug("Estado de autenticación: clave de API en lugar de sesión de ChatGPT.")
-            return False
-
-        logger.debug("Estado de autenticación desconocido. Se omite la salida del CLI.")
-        raise RuntimeError(
-            "Codex CLI no devolvió un estado de autenticación reconocible."
-        )
-
-    def authenticate(self) -> None:
-        """Inicia el login por dispositivo y deja el flujo visible en la consola.
-
-        Codex CLI escribe la URL y el código de un solo uso directamente en
-        stdout. El método espera hasta que el login termina. Las credenciales
-        se guardan bajo el CODEX_HOME heredado del proceso.
-
-        Raises:
-            RuntimeError: Si no se puede ejecutar Codex CLI o el login termina
-                con error.
-        """
-        logger.debug("Iniciando codex login --device-auth y esperando la autorización.")
-        try:
-            result = subprocess.run(
-                ["codex", "login", "--device-auth"],
-                check=False,
-            )
-        except FileNotFoundError:
-            raise RuntimeError("No se encontró Codex CLI en PATH.") from None
-        except OSError:
-            raise RuntimeError("No se pudo iniciar el login de Codex CLI.") from None
-
-        logger.debug(f"El login por dispositivo terminó con código {result.returncode}.")
-        if result.returncode != 0:
-            raise RuntimeError(
-                f"El login de Codex CLI terminó con código {result.returncode}."
-            )
-
-    def logout(self) -> None:
-        """Cierra la sesión local de Codex y elimina sus credenciales guardadas."""
-        ...
-
-    def get_windows(self, detection_margin: timedelta) -> WindowSnapshot:
-        """Consulta la cuota de Codex sin enviar mensajes al modelo.
-
-        Args:
-            detection_margin: Margen de detección que aplica cada ventana.
-
-        Returns:
-            Instantánea de ambas ventanas, con None para cada ventana ausente.
-
-        Raises:
-            RuntimeError: Si falla la comunicación o la respuesta no es válida.
-        """
-        logger.debug(f"Consultando cuotas sin enviar mensajes. Margen de detección: {detection_margin}.")
-        try:
-            result, started, received = asyncio.run(self._query_app_server("account/rateLimits/read"))
-            return self._build_snapshot(result, started, received, detection_margin)
-        except TimeoutError:
-            raise RuntimeError("La consulta de cuota superó los 30 segundos.") from None
-        except (OSError, ValueError, TypeError, OverflowError) as error:
-            logger.debug(f"Error al procesar la consulta de cuota: {type(error).__name__}.")
-            raise RuntimeError("No se pudo leer la cuota de Codex.") from None
+        raise RuntimeError("Codex CLI no devolvió un estado de autenticación reconocible.")
 
     async def _query_app_server(self, method: str) -> tuple[dict, datetime, datetime]:
         """Realiza una consulta a App Server sin enviar mensajes al modelo.
@@ -173,9 +199,6 @@ class Codex:
                 if logger.isEnabledFor(logging.DEBUG):
                     self._log_response(method, result)
                 return result, started, received
-        except TimeoutError:
-            logger.debug(f"Tiempo de espera agotado en App Server al consultar {method}.")
-            raise
         finally:
             logger.debug("Cerrando la entrada de App Server.")
             server.stdin.close()
@@ -325,12 +348,17 @@ class Codex:
         raise RuntimeError("Codex cerró la conexión sin responder.")
 
     def _model_options(self) -> list[str]:
-        """Valida el modelo y su razonamiento antes de consumir cuota.
+        """Reutiliza las opciones confirmadas hasta que Codex vuelva a iniciar sesión.
+
+        Si el catálogo no confirma la selección, se reintentará en el próximo envío.
 
         Returns:
             Argumentos para Codex CLI o una lista vacía para usar sus valores
             predeterminados si falta el modelo o no se puede validar la selección.
         """
+        if self._validated_model_options is not None:
+            return self._validated_model_options
+
         if not self._model:
             logger.debug("Sin modelo configurado. Codex elegirá el modelo y el razonamiento.")
             return []
@@ -349,67 +377,22 @@ class Codex:
                 if not isinstance(model, dict) or model.get("model") != self._model:
                     continue
                 options = ["--model", self._model]
-                if not self._reasoning_effort:
-                    logger.debug(f"Modelo disponible: {self._model}. Se usará su razonamiento predeterminado.")
-                    return options
-                levels = model.get("supportedReasoningEfforts")
-                if isinstance(levels, list) and any(
-                    isinstance(level, dict) and level.get("reasoningEffort") == self._reasoning_effort
-                    for level in levels
-                ):
-                    logger.debug(f"Selección validada: modelo={self._model}, razonamiento={self._reasoning_effort}.")
-                    return options + ["--config", f'model_reasoning_effort="{self._reasoning_effort}"']
-                logger.debug("El modelo está disponible, pero no anuncia el razonamiento solicitado.")
-                break
-            else:
-                logger.debug("El modelo configurado no figura en el catálogo.")
+                if self._reasoning_effort:
+                    levels = model.get("supportedReasoningEfforts")
+                    if not isinstance(levels, list):
+                        break
+                    supported = any(
+                        isinstance(level, dict) and level.get("reasoningEffort") == self._reasoning_effort
+                        for level in levels
+                    )
+                    if not supported:
+                        break
+                    options.extend(["--config", f'model_reasoning_effort="{self._reasoning_effort}"'])
+                self._validated_model_options = options
+                return options
 
         logger.warning(
             "El catálogo no confirma el modelo o el razonamiento configurado. "
             "Se usarán los valores predeterminados de Codex."
         )
         return []
-
-    def send_message(self, message: str) -> str:
-        """Envía una solicitud efímera al modelo que puede consumir cuota.
-
-        Args:
-            message: Texto de la solicitud.
-
-        Returns:
-            Respuesta del modelo.
-
-        Raises:
-            RuntimeError: Si falla la ejecución de Codex CLI.
-        """
-        command = [
-            "codex", "exec", "--ephemeral", "--skip-git-repo-check",
-            "--sandbox", "read-only",
-        ]
-        command.extend(self._model_options())
-        command.extend(["--", message])
-
-        logger.debug(f"Ejecutando codex exec en modo efímero de solo lectura. Mensaje de {len(message)} caracteres.")
-        try:
-            result = subprocess.run(
-                command,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
-            )
-        except subprocess.TimeoutExpired:
-            logger.debug("Se agotó el tiempo de espera de codex exec.")
-            raise RuntimeError("El envío a Codex superó los 30 segundos.") from None
-        except OSError:
-            raise RuntimeError("No se pudo ejecutar Codex CLI.") from None
-        logger.debug(f"codex exec terminó con código {result.returncode}.")
-        if result.returncode != 0:
-            raise RuntimeError(f"El envío a Codex terminó con código {result.returncode}.")
-        response = result.stdout.strip()
-        if response == "OK":
-            logger.debug("Respuesta del modelo: OK")
-        else:
-            logger.debug(f"Respuesta del modelo: {len(response)} caracteres. Se omite el texto libre.")
-        return response

@@ -28,12 +28,13 @@ config = ["config.yaml"]
 testpaths = ["tests"]
 python_files = ["*_test.py"]
 markers = [
-    "integration: pruebas que realizan solicitudes reales a Codex o acceden a servicios externos",
+    "integration: pruebas con servicios reales sin enviar mensajes al modelo",
+    "quota: pruebas de integración que pueden consumir cuota y requieren -m quota",
 ]
 pythonpath = ["src"]
 addopts = [
     "--import-mode=importlib",
-    "-m", "not integration",
+    "-m", "not integration and not quota",
     "-n", "logical",
     "--dist=worksteal",
     "--cov=app",
